@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Magic Christmas - Final Complete Fixed</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        /* Reset và style cơ bản cho body */
+        body { margin: 0; overflow: hidden; background-color: #000000; font-family: 'Segoe UI', Roboto, sans-serif; }
+        /* Container chính cho Three.js canvas */
+        #canvas-container { width: 100%; height: 100vh; display: block; position: absolute; top:0; left:0; z-index: 1; }
+        
+        /* Lớp UI nằm trên canvas */
+        #ui-layer {
+            position: absolute; bottom: 30px; width: 100%;
+            text-align: center; pointer-events: none; z-index: 100;
+        }
+        
+        /* Hướng dẫn cử chỉ */
+        .guide { 
+            color: rgba(255, 255, 255, 0.7); 
+            font-size: 14px; 
+            margin-bottom: 20px; 
+            text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+        }
+        .guide b { color: #FFD700; }
+
+        /* Nút Start */
+        button {
+            pointer-events: auto; cursor: pointer;
+            background: linear-gradient(to bottom, #D32F2F, #8B0000); 
+            color: #FFF; border: 2px solid #FFD700;
+            padding: 15px 50px; border-radius: 30px; 
+            font-weight: 800; font-size: 16px;
+            box-shadow: 0 0 30px rgba(255, 0, 0, 0.6);
+            animation: pulse 1.5s infinite;
+            transition: transform 0.2s;
+        }
+        button:hover { transform: scale(1.05); }
+        @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
+
+        /* Preview Camera */
+        #camera-preview {
+            position: absolute; top: 15px; right: 15px;
+            width: 120px; height: 90px;
+            border: 2px solid rgba(255,215,0,0.3); 
+            transform: scaleX(-1); opacity: 0.6; border-radius: 8px;
+            z-index: 101;
+        }
+        
+        /* Copyright footer */
+        #copyright {
+            position: absolute; bottom: 10px; right: 15px;
+            color: rgba(255, 255, 255, 0.3); font-size: 12px;
+            z-index: 100; font-family: sans-serif;
+            pointer-events: none; font-style: italic;
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+    <div id="ui-layer">
+        <div class="guide">
+            🖐 <b>Mở tay:</b> Xoay & Xem &nbsp;|&nbsp; 🫶 <b>Hai tay:</b> Trái tim &nbsp;|&nbsp; ✊ <b>Nắm tay:</b> Cây thông &nbsp;|&nbsp; 👌 <b>Chum tay:</b> Xem ảnh
+        </div>
+        <button id="btnStart" onclick="startSystem()">BẮT ĐẦU PHÉP MÀU</button>
+    </div>
+
+    <div id="copyright">© by vandiep</div>
+
+    <video class="input_video" style="display:none"></video>
+    <canvas id="camera-preview"></canvas>
+
+    <script>
+        // ==========================================
+        // 1. CẤU HÌNH TÀI NGUYÊN & HỆ THỐNG
+        // ==========================================
+        const CONFIG = {
+            // Số lượng hạt cho từng loại
+            goldCount: 2000,
+            redCount: 350,
+            giftCount: 150,
+            // Kích thước các hình dạng
+            explodeRadius: 65,   
+            photoOrbitRadius: 28, // Bán kính quỹ đạo ảnh bay
+            treeHeight: 70,
+            treeBaseRadius: 38,
+            // Âm nhạc
+            musicUrl: "./audio.mp3"
+        };
+
+        // Khởi tạo âm nhạc
+        let bgMusic = new Audio(CONFIG.musicUrl);
+        bgMusic.loop = true; bgMusic.volume = 1.0;
+
+        // Quản lý Texture ảnh
+        const loader = new THREE.TextureLoader();
+        // === DANH SÁCH ẢNH (Thêm/bớt ảnh tại đây) ===
+        // Bạn chỉ cần thêm đường dẫn ảnh vào đây, code sẽ tự tính toán
+        const photoFiles = [
+            './image1.jpeg', './image2.jpeg', './image3.jpeg', './image4.jpeg', './image5.jpeg',
+            './image6.jpeg', './image7.jpeg', './image8.jpeg' // Thêm ảnh thoải mái
+        ];
+        const photoTextures = [];
+        // Tải trước texture ảnh
+        photoFiles.forEach((f, i) => photoTextures[i] = loader.load(f));
+
+        // Hàm tạo texture thủ tục cho hạt (vàng, đỏ, quà)
+        function createCustomTexture(type) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 128; canvas.height = 128;
+            const ctx = canvas.getContext('2d');
+            const cx = 64, cy = 64;
+
+            if (type === 'gold_glow') {
+                const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, 45);
+                grd.addColorStop(0, '#FFFFFF'); grd.addColorStop(0.3, '#FFFFE0'); 
+                grd.addColorStop(0.6, '#FFD700'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = grd; ctx.fillRect(0,0,128,128);
+            } else if (type === 'red_light') {
+                const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, 55);
+                grd.addColorStop(0, '#FFC0CB'); grd.addColorStop(0.4, '#FF0000'); 
+                grd.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = grd; ctx.fillRect(0,0,128,128);
+            } else if (type === 'gift_red') {
+                ctx.fillStyle = '#D32F2F'; ctx.fillRect(24, 24, 80, 80); // Hộp đỏ
+                ctx.fillStyle = '#FFD700'; ctx.fillRect(58, 24, 12, 80); ctx.fillRect(24, 58, 80, 12); // Ruy băng vàng
+                ctx.strokeStyle = "rgba(255,215,0,0.5)"; ctx.lineWidth=3; ctx.strokeRect(24,24,80,80); // Viền
+            }
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        const textures = {
+            gold: createCustomTexture('gold_glow'),
+            red: createCustomTexture('red_light'),
+            gift: createCustomTexture('gift_red')
+        };
+
+        // ==========================================
+        // 2. BIẾN TOÀN CỤC THREE.JS & TRẠNG THÁI
+        // ==========================================
+        let scene, camera, renderer;
+        let groupGold, groupRed, groupGift; 
+        let photoMeshes = [];     
+        let titleMesh, starMesh, loveMesh;
+        
+        // Trạng thái hệ thống
+        let state = 'TREE'; // Các trạng thái: TREE, HEART, EXPLODE, PHOTO
+        let selectedIndex = 0; // Chỉ số ảnh đang được chọn để phóng to
+
+        // Biến theo dõi vị trí tay (đã được làm mượt)
+        let handX = 0.5; 
+        let smoothedHandX = 0.5; 
+        let handY = 0.5;          // 0 là trên cùng, 1 là dưới cùng
+        let smoothedHandY = 0.5;  
+
+
+        // ==========================================
+        // 3. KHỞI TẠO HỆ THỐNG 3D
+        // ==========================================
+        function init3D() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+            // Sương mù tối để tạo chiều sâu
+            scene.fog = new THREE.FogExp2(0x050000, 0.0025);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+            camera.position.z = 110; // Đặt camera xa hơn một chút
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.setClearColor(scene.fog.color); // Màu nền trùng màu sương mù
+            container.appendChild(renderer.domElement);
+
+            // Tạo các nhóm hạt
+            groupGold = createParticleSystem('gold', CONFIG.goldCount, 2.0);
+            groupRed = createParticleSystem('red', CONFIG.redCount, 3.5); 
+            groupGift = createParticleSystem('gift', CONFIG.giftCount, 3.2); 
+
+            // Tạo các đối tượng khác
+            createPhotos();
+            createDecorations();
+            
+            // Bắt đầu vòng lặp animation
+            animate();
+        }
+
+        // Hàm tạo hệ thống hạt với các vị trí mục tiêu được tính trước
+        function createParticleSystem(type, count, size) {
+            const pPositions = [];
+            const pTreeTargets = [], pExplodeTargets = [], pHeartTargets = [];
+            const sizes = [], phases = [];
+            
+            for(let i=0; i<count; i++) {
+                // --- 1. Mục tiêu hình CÂY THÔNG (Hình nón) ---
+                const h = Math.random() * CONFIG.treeHeight; 
+                const y = h - CONFIG.treeHeight / 2;
+                // Phân bố bán kính để tạo hình nón rỗng hoặc đặc
+                let radiusRatio = (type === 'gold') ? Math.sqrt(Math.random()) : 0.92 + Math.random()*0.08;
+                const maxR = (1 - (h / CONFIG.treeHeight)) * CONFIG.treeBaseRadius;
+                const r = maxR * radiusRatio; 
+                const theta = Math.random() * Math.PI * 2;
+                pTreeTargets.push(r * Math.cos(theta), y, r * Math.sin(theta));
+
+                // --- 2. Mục tiêu hình CẦU NỔ (Explode) ---
+                const u = Math.random(), v = Math.random();
+                const phi = Math.acos(2 * v - 1), lam = 2 * Math.PI * u;
+                // Quà bay xa hơn một chút
+                let radMult = (type === 'gift') ? 1.25 : 1.0;
+                const rad = CONFIG.explodeRadius * Math.cbrt(Math.random()) * radMult;
+                pExplodeTargets.push(rad * Math.sin(phi) * Math.cos(lam), rad * Math.sin(phi) * Math.sin(lam), rad * Math.cos(phi));
+
+                // --- 3. Mục tiêu hình TRÁI TIM 3D ---
+                const tHeart = Math.random() * Math.PI * 2;
+                let hx = 16 * Math.pow(Math.sin(tHeart), 3);
+                let hy = 13 * Math.cos(tHeart) - 5 * Math.cos(2*tHeart) - 2 * Math.cos(3*tHeart) - Math.cos(4*tHeart);
+                // Tạo độ dày và nhiễu cho trái tim
+                const rFill = Math.pow(Math.random(), 0.4); 
+                hx *= rFill; hy *= rFill;
+                let hz = (Math.random() - 0.5) * 10 * rFill; 
+                const noise = 0.8; hx += (Math.random()-0.5)*noise; hy += (Math.random()-0.5)*noise; hz += (Math.random()-0.5)*noise;
+                const scaleH = 2.2;
+                pHeartTargets.push(hx * scaleH, hy * scaleH + 5, hz); 
+
+                // --- Khởi tạo vị trí ban đầu (là cây thông) ---
+                pPositions.push(pTreeTargets[i*3], pTreeTargets[i*3+1], pTreeTargets[i*3+2]);
+                sizes.push(size);
+                phases.push(Math.random() * Math.PI * 2); // Pha nhấp nháy ngẫu nhiên
+            }
+
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(pPositions, 3));
+            geo.setAttribute('size', new THREE.Float32BufferAttribute(sizes, 1));
+            
+            // Khởi tạo màu sắc cơ bản
+            const colors = new Float32Array(count * 3);
+            const baseColor = new THREE.Color();
+            if(type === 'gold') baseColor.setHex(0xFFD700);
+            else if(type === 'red') baseColor.setHex(0xDC143C); // Đỏ thẫm hơn
+            else baseColor.setHex(0xFFFFFF); // Quà màu trắng làm nền
+
+            for(let i=0; i<count; i++) {
+                colors[i*3] = baseColor.r; colors[i*3+1] = baseColor.g; colors[i*3+2] = baseColor.b;
+            }
+            geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            
+            // Lưu trữ các mục tiêu vào userData để dùng trong animate
+            geo.userData = { 
+                tree: pTreeTargets, explode: pExplodeTargets, heart: pHeartTargets, 
+                phases: phases, baseColor: baseColor, baseSize: size
+            };
+
+            const mat = new THREE.PointsMaterial({
+                size: size, map: textures[type],
+                transparent: true, opacity: (type === 'gift') ? 0.9 : 1.0,
+                vertexColors: true, 
+                // Quà dùng NormalBlending để rõ nét hơn, còn lại dùng Additive để phát sáng
+                blending: (type === 'gift') ? THREE.NormalBlending : THREE.AdditiveBlending, 
+                depthWrite: false, sizeAttenuation: true
+            });
+
+            const points = new THREE.Points(geo, mat);
+            scene.add(points);
+            return points;
+        }
+
+        // Hàm tạo các khung ảnh
+        function createPhotos() {
+            const geo = new THREE.PlaneGeometry(8, 8); // Kích thước ảnh
+            const borderGeo = new THREE.PlaneGeometry(9, 9); // Kích thước viền
+            
+            // === SỬA LỖI: Đặt viền hiển thị 2 mặt (DoubleSide) ===
+            const borderMat = new THREE.MeshBasicMaterial({ color: 0xFFD700, side: THREE.DoubleSide }); 
+
+            // Tạo mesh cho mỗi file ảnh trong danh sách
+            for(let i=0; i < photoFiles.length; i++) {
+                let mat;
+                // Nếu texture đã load, dùng nó. Nếu chưa, dùng màu xám tạm thời.
+                if (photoTextures[i]) {
+                     mat = new THREE.MeshBasicMaterial({ map: photoTextures[i], side: THREE.DoubleSide });
+                } else {
+                     mat = new THREE.MeshBasicMaterial({ color: 0x333333, side: THREE.DoubleSide });
+                }
+
+                const mesh = new THREE.Mesh(geo, mat);
+                const border = new THREE.Mesh(borderGeo, borderMat);
+                border.position.z = -0.05; // Đặt viền ra sau một chút
+                mesh.add(border);
+                
+                // Ban đầu ẩn đi và thu nhỏ
+                mesh.visible = false; mesh.scale.set(0,0,0);
+                scene.add(mesh);
+                photoMeshes.push(mesh);
+            }
+        }
+
+        // Hàm tạo các vật trang trí (Chữ, Sao, Tim)
+        function createDecorations() {
+            // 1. Tiêu đề MERRY CHRISTMAS
+            const canvas = document.createElement('canvas');
+            canvas.width = 1024; canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            ctx.font = '900 italic 95px "Times New Roman", serif';
+            ctx.fillStyle = '#FFD700'; ctx.textAlign = 'center';
+            ctx.shadowColor = "#FF0000"; ctx.shadowBlur = 35; 
+            ctx.fillText("MERRY CHRISTMAS", 512, 140);
+            const tex = new THREE.CanvasTexture(canvas);
+            const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, blending: THREE.AdditiveBlending });
+            titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(60, 15), mat);
+            titleMesh.position.set(0, CONFIG.treeHeight/2 + 15, 0);
+            scene.add(titleMesh);
+
+            // 2. Ngôi sao trên đỉnh
+            const starCanvas = document.createElement('canvas');
+            starCanvas.width = 128; starCanvas.height = 128;
+            const sCtx = starCanvas.getContext('2d');
+            sCtx.fillStyle = "#FFFF00"; sCtx.shadowColor="#FFF"; sCtx.shadowBlur=20;
+            sCtx.beginPath();
+            const cx=64, cy=64, outer=50, inner=20;
+            for(let i=0; i<5; i++){
+                sCtx.lineTo(cx + Math.cos((18+i*72)/180*Math.PI)*outer, cy - Math.sin((18+i*72)/180*Math.PI)*outer);
+                sCtx.lineTo(cx + Math.cos((54+i*72)/180*Math.PI)*inner, cy - Math.sin((54+i*72)/180*Math.PI)*inner);
+            }
+            sCtx.closePath(); sCtx.fill();
+            const starTex = new THREE.CanvasTexture(starCanvas);
+            const starMat = new THREE.MeshBasicMaterial({ map: starTex, transparent: true, blending: THREE.AdditiveBlending });
+            starMesh = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), starMat);
+            starMesh.position.set(0, CONFIG.treeHeight/2 + 2, 0);
+            scene.add(starMesh);
+
+            // 3. Chữ thông điệp tình yêu
+            const loveCanvas = document.createElement('canvas');
+            loveCanvas.width = 1024; loveCanvas.height = 256;
+            const lCtx = loveCanvas.getContext('2d');
+            lCtx.font = 'bold 120px "Segoe UI", sans-serif';
+            lCtx.fillStyle = '#FF69B4'; lCtx.textAlign = 'center';
+            lCtx.shadowColor = "#FF1493"; lCtx.shadowBlur = 40; 
+            lCtx.fillText(" DI ME CM ❤️", 512, 130);
+            const loveTex = new THREE.CanvasTexture(loveCanvas);
+            const loveMat = new THREE.MeshBasicMaterial({ map: loveTex, transparent: true, blending: THREE.AdditiveBlending });
+            loveMesh = new THREE.Mesh(new THREE.PlaneGeometry(70, 18), loveMat);
+            loveMesh.position.set(0, 0, 20);
+            loveMesh.visible = false;
+            scene.add(loveMesh);
+        }
+
+        // ==========================================
+        // 4. VÒNG LẶP ANIMATION CHÍNH
+        // ==========================================
+        
+        // Hàm cập nhật trạng thái của một nhóm hạt
+        function updateParticleGroup(group, type, targetState, speed, handRotX, handRotY, time) {
+            const positions = group.geometry.attributes.position.array;
+            const sizes = group.geometry.attributes.size.array;
+            const colors = group.geometry.attributes.color.array;
+            const phases = group.geometry.userData.phases;
+            const baseColor = group.geometry.userData.baseColor;
+            const baseSize = group.geometry.userData.baseSize;
+            
+            // Xác định mục tiêu di chuyển dựa trên trạng thái hiện tại
+            const targetKey = (targetState === 'TREE') ? 'tree' : (targetState === 'HEART' ? 'heart' : 'explode');
+            const targets = group.geometry.userData[(targetState === 'PHOTO') ? 'explode' : targetKey];
+
+            // 1. Di chuyển vị trí hạt (Lerp)
+            for(let i=0; i<positions.length; i++) {
+                positions[i] += (targets[i] - positions[i]) * speed;
+            }
+            group.geometry.attributes.position.needsUpdate = true;
+            
+            // 2. Xử lý Quay, Màu sắc và Kích thước
+            const count = positions.length / 3;
+            
+            if (targetState === 'TREE') {
+                // Cây tự động quay quanh trục Y, reset trục X về 0
+                group.rotation.y += 0.003;
+                group.rotation.x += (0 - group.rotation.x) * 0.1;
+                
+                // Hiệu ứng nhấp nháy cho đèn trên cây
+                for(let i=0; i<count; i++) {
+                    sizes[i] = baseSize;
+                    let brightness = 1.0;
+                    if(type === 'red') brightness = 0.5 + 0.5 * Math.sin(time * 3 + phases[i]);
+                    else if(type === 'gold') brightness = 0.8 + 0.4 * Math.sin(time * 10 + phases[i]);
+                    colors[i*3] = baseColor.r * brightness; colors[i*3+1] = baseColor.g * brightness; colors[i*3+2] = baseColor.b * brightness;
+                }
+
+            } else if (targetState === 'HEART') {
+                // Trái tim đứng yên, reset góc quay
+                group.rotation.y += (0 - group.rotation.y) * 0.1;
+                group.rotation.x += (0 - group.rotation.x) * 0.1;
+                // Hiệu ứng nhịp đập
+                const beatScale = 1 + Math.abs(Math.sin(time * 3)) * 0.15;
+                group.scale.set(beatScale, beatScale, beatScale);
+
+                // Chỉ hiển thị một phần hạt để tạo hình trái tim rỗng hơn
+                for(let i=0; i<count; i++) {
+                    colors[i*3] = baseColor.r; colors[i*3+1] = baseColor.g; colors[i*3+2] = baseColor.b;
+                    if (i % 3 === 0) sizes[i] = baseSize; else sizes[i] = 0;
+                }
+
+            } else {
+                // Trạng thái EXPLODE hoặc PHOTO: Quay theo điều khiển tay
+                group.scale.set(1,1,1);
+                // Áp dụng góc quay X và Y từ tay với độ trễ nhẹ (lerp)
+                group.rotation.y += (handRotY - group.rotation.y) * 0.1;
+                group.rotation.x += (handRotX - group.rotation.x) * 0.1;
+
+                // Hạt nhấp nháy nhẹ
+                for(let i=0; i<count; i++) {
+                    sizes[i] = baseSize;
+                    let brightness = 1.0;
+                    if(type === 'gold' || type === 'red') brightness = 0.8 + 0.5 * Math.sin(time * 12 + phases[i]);
+                    colors[i*3] = baseColor.r * brightness; colors[i*3+1] = baseColor.g * brightness; colors[i*3+2] = baseColor.b * brightness;
+                }
+            }
+            // Cập nhật attribute cho GPU
+            group.geometry.attributes.color.needsUpdate = true;
+            group.geometry.attributes.size.needsUpdate = true;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = Date.now() * 0.001;
+            const speed = 0.08; // Tốc độ di chuyển của hạt
+
+            // === TÍNH TOÁN GÓC QUAY TỪ CỬ CHỈ TAY ===
+            // 1. Làm mượt tín hiệu đầu vào từ camera
+            smoothedHandX += (handX - smoothedHandX) * 0.1; 
+            smoothedHandY += (handY - smoothedHandY) * 0.1; 
+
+            // 2. Thiết lập độ nhạy (Sensitivity) - Tăng giá trị để nhạy hơn
+            const sensitivityX = 15.0; // Độ nhạy xoay ngang (trục Y)
+            const sensitivityY = 8.0;  // Độ nhạy xoay dọc (trục X)
+
+            // 3. Tính góc quay cuối cùng
+            const handRotY = (smoothedHandX - 0.5) * sensitivityX;
+            // Trục Y của Mediapipe ngược với trục X của Three.js (0 là trên, 1 là dưới)
+            const handRotX = (0.5 - smoothedHandY) * sensitivityY; 
+
+            // Cập nhật các nhóm hạt
+            updateParticleGroup(groupGold, 'gold', state, speed, handRotX, handRotY, time);
+            updateParticleGroup(groupRed, 'red', state, speed, handRotX, handRotY, time);
+            updateParticleGroup(groupGift, 'gift', state, speed, handRotX, handRotY, time);
+
+            // Cập nhật texture cho ảnh nếu nó mới tải xong
+            photoMeshes.forEach((mesh, i) => {
+                if(photoTextures[i] && (!mesh.material.map || mesh.material.map.image === undefined)) {
+                     if (photoTextures[i].image) { 
+                        mesh.material.map = photoTextures[i]; 
+                        mesh.material.needsUpdate = true;
+                     }
+                }
+            });
+
+            // --- LOGIC ĐIỀU KHIỂN CÁC ĐỐI TƯỢNG THEO TRẠNG THÁI ---
+            if (state === 'TREE') {
+                // Hiển thị tiêu đề và sao, ẩn ảnh và tim
+                titleMesh.visible = true; starMesh.visible = true; loveMesh.visible = false;
+                titleMesh.scale.lerp(new THREE.Vector3(1,1,1), 0.1);
+                starMesh.rotation.z -= 0.02; 
+                starMesh.material.opacity = 0.7 + 0.3*Math.sin(time*5);
+                photoMeshes.forEach(m => { m.scale.lerp(new THREE.Vector3(0,0,0), 0.1); m.visible = false; });
+
+            } else if (state === 'HEART') {
+                // Hiển thị thông điệp tình yêu
+                titleMesh.visible = false; starMesh.visible = false; loveMesh.visible = true;
+                photoMeshes.forEach(m => { m.visible = false; });
+                const s = 1 + Math.abs(Math.sin(time*3))*0.1;
+                loveMesh.scale.set(s,s,1);
+
+            } else if (state === 'EXPLODE') {
+                // Hiển thị các bức ảnh bay xung quanh
+                titleMesh.visible = false; starMesh.visible = false; loveMesh.visible = false;
+                const baseAngle = groupGold.rotation.y; 
+                
+                // Tính góc chia đều dựa trên số lượng ảnh
+                const totalPhotos = photoMeshes.length;
+                const angleStep = (Math.PI * 2) / (totalPhotos > 0 ? totalPhotos : 1);
+
+                let bestIdx = 0; let maxZ = -999;
+                photoMeshes.forEach((mesh, i) => {
+                    mesh.visible = true;
+                    const angle = baseAngle + i * angleStep;
+                    // Tăng bán kính quỹ đạo nếu có nhiều ảnh
+                    const dynamicOrbit = CONFIG.photoOrbitRadius + (totalPhotos > 8 ? (totalPhotos-8)*1.2 : 0);
+                    
+                    const x = Math.sin(angle) * dynamicOrbit;
+                    const z = Math.cos(angle) * dynamicOrbit;
+                    const y = Math.sin(time + i * 0.5) * 2.5; // Dao động lên xuống nhẹ
+                    
+                    mesh.position.lerp(new THREE.Vector3(x, y, z), 0.1);
+                    mesh.lookAt(camera.position); // Luôn hướng về camera
+                    
+                    // Tìm ảnh gần camera nhất (có Z lớn nhất)
+                    if (z > maxZ) { maxZ = z; bestIdx = i; }
+                    
+                    // Hiệu ứng phóng to ảnh khi đến gần phía trước
+                    if (z > (dynamicOrbit - 10)) { 
+                        const ds = 1.0 + (z/dynamicOrbit)*0.8; 
+                        mesh.scale.lerp(new THREE.Vector3(ds, ds, ds), 0.1);
+                    } else {
+                        mesh.scale.lerp(new THREE.Vector3(0.6, 0.6, 0.6), 0.1);
+                    }
+                });
+                selectedIndex = bestIdx; // Cập nhật ảnh đang được chọn
+
+            } else if (state === 'PHOTO') {
+                // Hiển thị ảnh được chọn phóng to
+                loveMesh.visible = false;
+                photoMeshes.forEach((mesh, i) => {
+                    if (i === selectedIndex) {
+                        // Đưa ảnh ra giữa màn hình
+                        mesh.position.lerp(new THREE.Vector3(0, 0, 60), 0.1);
+                        mesh.scale.lerp(new THREE.Vector3(5, 5, 5), 0.1);
+                        // Reset góc quay để ảnh thẳng đứng, không bị nghiêng theo tay
+                        mesh.rotation.set(0,0,0); 
+                    } else {
+                        // Thu nhỏ các ảnh khác
+                        mesh.scale.lerp(new THREE.Vector3(0,0,0), 0.1);
+                    }
+                });
+                
+                // Khi xem ảnh, từ từ đưa khối hạt về góc nhìn thẳng mặc định
+                groupGold.rotation.x += (0 - groupGold.rotation.x) * 0.05;
+                groupGold.rotation.y += (0 - groupGold.rotation.y) * 0.05;
+                groupRed.rotation.x += (0 - groupRed.rotation.x) * 0.05;
+                groupRed.rotation.y += (0 - groupRed.rotation.y) * 0.05;
+                groupGift.rotation.x += (0 - groupGift.rotation.x) * 0.05;
+                groupGift.rotation.y += (0 - groupGift.rotation.y) * 0.05;
+            }
+            renderer.render(scene, camera);
+        }
+
+        // ==========================================
+        // 5. XỬ LÝ CAMERA & NHẬN DIỆN CỬ CHỈ (Mediapipe)
+        // ==========================================
+        function startSystem() {
+            document.getElementById('btnStart').style.display = 'none';
+            bgMusic.play().catch(e => console.log("Cần tương tác để phát nhạc:", e));
+            init3D();
+
+            const video = document.getElementsByClassName('input_video')[0];
+            const canvas = document.getElementById('camera-preview');
+            const ctx = canvas.getContext('2d');
+            
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+
+            hands.onResults(results => {
+                // Vẽ preview camera (lật ngược để giống gương)
+                ctx.save();
+                ctx.scale(-1, 1);
+                ctx.translate(-canvas.width, 0);
+                ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+                ctx.restore();
+
+                // --- Logic Nhận Diện Cử Chỉ ---
+                // 1. Ưu tiên cử chỉ 2 tay (Trái tim)
+                if (results.multiHandLandmarks.length === 2) {
+                    const h1 = results.multiHandLandmarks[0]; const h2 = results.multiHandLandmarks[1];
+                    // Kiểm tra khoảng cách giữa 2 đầu ngón trỏ và 2 đầu ngón cái
+                    const distIndex = Math.hypot(h1[8].x - h2[8].x, h1[8].y - h2[8].y);
+                    const distThumb = Math.hypot(h1[4].x - h2[4].x, h1[4].y - h2[4].y);
+                    if (distIndex < 0.15 && distThumb < 0.15) {
+                        state = 'HEART'; return; // Thoát sớm nếu phát hiện tim
+                    }
+                }
+
+                // 2. Cử chỉ 1 tay
+                if(results.multiHandLandmarks.length > 0) {
+                    const lm = results.multiHandLandmarks[0];
+                    // Cập nhật vị trí tay để điều khiển xoay
+                    handX = lm[9].x; 
+                    handY = lm[9].y; // Cập nhật tọa độ Y
+
+                    const wrist = lm[0];
+                    const tips = [8,12,16,20]; // Các đầu ngón tay (trừ ngón cái)
+                    
+                    // Tính trung bình khoảng cách từ các đầu ngón tay đến cổ tay để xác định mở/nắm
+                    let openDist = 0; tips.forEach(i => openDist += Math.hypot(lm[i].x-wrist.x, lm[i].y-wrist.y));
+                    const avgDist = openDist / 4;
+                    
+                    // Tính khoảng cách giữa ngón cái và ngón trỏ cho cử chỉ "Pinch"
+                    const pinchDist = Math.hypot(lm[4].x-lm[8].x, lm[4].y-lm[8].y);
+
+                    if (avgDist < 0.25) { 
+                        state = 'TREE'; // Nắm tay
+                    } else if (pinchDist < 0.06) { 
+                        state = 'PHOTO'; // Chum ngón tay
+                    } else {
+                        state = 'EXPLODE'; // Mở tay
+                    }
+                } else {
+                    // Không thấy tay thì mặc định về trạng thái Cây
+                    state = 'TREE'; 
+                }
+            });
+
+            const cameraUtils = new Camera(video, {
+                onFrame: async () => { await hands.send({image: video}); }, width: 320, height: 240
+            });
+            cameraUtils.start();
+        }
+
+        // Xử lý khi thay đổi kích thước cửa sổ
+        window.addEventListener('resize', () => {
+            if(camera) { 
+                camera.aspect = window.innerWidth/window.innerHeight; 
+                camera.updateProjectionMatrix(); 
+                renderer.setSize(window.innerWidth, window.innerHeight); 
+            }
+        });
+    </script>
+</body>
+</html>
